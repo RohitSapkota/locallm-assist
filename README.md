@@ -1,109 +1,103 @@
 # locallm-assist
 
-To install dependencies:
+**A small, dependable tool-calling agent for local LLMs.** Ask a question from the command line and a locally hosted model (tuned for Qwen2.5-14B) answers it — calling live tools for weather, web search and time when it needs real-world facts.
 
-```bash
-bun install
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white) ![Bun](https://img.shields.io/badge/Bun-000?logo=bun&logoColor=white) ![License](https://img.shields.io/badge/license-Apache%202.0-blue)
+
+## Why I built it
+
+Local models are private and cheap to run, but they don't know today's weather, the current time, or anything recent — and they drift or hallucinate tool calls when prompts get long. Instead of reaching for a heavy agent framework, this project asks: *what is the smallest loop that lets a local model answer truthfully?* The answer is a strict JSON protocol, a few well-tested tools, and a bounded, compact prompt. The design reasoning is written up in [docs/locallm-assist-first-principles.md](./docs/locallm-assist-first-principles.md).
+
+## Features
+
+- **Live tools** — `get_weather` (Open-Meteo), `search_web` (DuckDuckGo) and `get_datetime` (any IANA timezone)
+- **Strict JSON protocol** — the model either answers or requests exactly one tool call; responses are validated with Zod
+- **Built for small models** — compact prompt rebuilt each turn from the request plus a bounded summary of tool facts, so context doesn't balloon
+- **Self-validation** — an optional check pass after new tool evidence before the final answer
+- **Runtime profiles** — `local-14b` (default, low latency) or `default` (two-cycle, always-validate)
+- **Works with any OpenAI-compatible endpoint** — llama.cpp, LM Studio, vLLM and similar
+- **Modular tools** — each tool lives in its own folder under `src/tools/`
+- **Tested** — unit tests for the agent loop, model client, CLI and every tool
+
+## How it works
+
+```mermaid
+flowchart LR
+    U[CLI request] --> A[Agent loop]
+    A -->|compact prompt| M[Local LLM<br/>OpenAI-compatible API]
+    M -->|"{type: tool}"| T[Tool registry<br/>weather · web search · datetime]
+    T -->|tool facts| A
+    M -->|"{type: final}"| V[Validation pass]
+    V --> O[Answer on stdout]
 ```
 
-To run:
-
-```bash
-bun run src/main.ts -- "What's the weather in Perth, Western Australia?"
-```
-
-The agent now also has a `search_web` tool for public web lookup. For example:
-
-```bash
-bun run src/main.ts -- "Search the web for the latest Bun 1.3 release notes and summarize the top results."
-```
-
-It also has a `get_datetime` tool for current date/time questions. For example:
-
-```bash
-bun run src/main.ts -- "What time is it in Australia/Perth right now?"
-```
-
-To override the model endpoint:
-
-```bash
-bun run src/main.ts --base-url http://127.0.0.1:9000 -- "What's the weather in Perth, Western Australia?"
-```
-
-To pass an explicit model name and request timeout:
-
-```bash
-bun run src/main.ts --model my-model --timeout-ms 15000 -- "What's the weather in Perth, Western Australia?"
-```
-
-The CLI now defaults to the `local-14b` runtime profile. This matches Qwen2.5-14B's default context setup more closely: 32,768 tokens by default, with 131,072 available only if you explicitly enable YaRN or another long-context configuration in your backend. The runtime still keeps a conservative prompt budget because this project currently uses a rough token estimate instead of the model's exact tokenizer:
-
-- `maxSteps=4`
-- `validationMode=after_tool`
-- `validationCycles=1`
-- `contextWindowTokens=32768`
-- `promptBudgetTokens=18000`
-- `maxOutputTokens=640`
-
-To switch back to the legacy higher-latency defaults or override only one limit:
-
-```bash
-bun run src/main.ts --profile default -- "What's the weather in Perth, Western Australia?"
-bun run src/main.ts --max-output-tokens 512 --max-steps 3 -- "Summarize the latest Bun release notes"
-```
-
-To print CLI help:
-
-```bash
-bun run src/main.ts --help
-```
-
-To suppress backend progress logs:
-
-```bash
-bun run src/main.ts --quiet -- "What's the weather in Perth, Western Australia?"
-```
-
-`get_weather` resolves the city through Open-Meteo geocoding and then fetches current conditions from Open-Meteo's forecast API, so the tool requires outbound internet access when it runs. If a city name is ambiguous, include `country` or `region`. Common country codes like `US`, `USA`, `UK`, and `AU` are normalized, and selected region abbreviations like `WA` are supported where the mapping is unambiguous. If your filter misses, the tool returns the exact city matches it did find.
-
-`search_web` uses DuckDuckGo's HTML search endpoint and returns a short result list with titles, URLs, and snippets. It also requires outbound internet access when it runs.
-
-`get_datetime` returns the current UTC timestamp plus a stable `date`, `time`, and `dateTime` in either the local default timezone or an explicitly requested IANA timezone like `UTC` or `Australia/Perth`.
-
-The CLI no longer falls back to a hidden default prompt. You must pass an explicit request.
-Unknown flags are rejected, and `--base-url` must be a valid `http` or `https` URL.
-`--timeout-ms` must be a positive integer.
-`--max-steps`, `--context-window`, `--prompt-budget`, and `--max-output-tokens` must be positive integers.
-`--validation` must be one of `always`, `after_tool`, or `off`.
-Use `--quiet` to suppress backend progress trace output.
-
-This project now defaults to first-principles reasoning plus the 5-step improvement loop documented in [AGENTS.md](./AGENTS.md). The runtime agent prompt follows the same standard by default.
-
-The default `local-14b` profile runs one validation cycle only after new tool evidence. If you switch to `--profile default`, the older two-cycle always-validate behavior is still available.
-
-The runtime no longer replays the full raw transcript on every step. It rebuilds a compact prompt each turn from the original request, a bounded summary of prior tool facts, and the current pending tool or validation turn. This keeps prompt growth flatter on smaller local models.
-
-When you run the CLI, backend progress is printed to `stderr` with `[agent]` prefixes so you can see model turns, validation passes, and tool calls while the final answer remains on `stdout`.
-
-The model protocol is JSON-only and uses these response shapes:
+The model replies only in one of two shapes:
 
 ```json
 {"type":"final","text":"Plain-language answer for the user"}
 {"type":"tool","tool":"tool_name","arguments":{}}
 ```
 
-Tool definitions are now modular. Add new tools under [`src/tools/`](./src/tools/) as isolated folders, then register them once in [`src/tools/index.ts`](./src/tools/index.ts). Keep provider-specific code beside the tool instead of growing one shared file.
+## Quick start
 
-To run tests:
-
-```bash
-bun test
-```
-
-To run the type check:
+Requires [Bun](https://bun.com) and a local model served behind an OpenAI-compatible API (default `http://127.0.0.1:9000`).
 
 ```bash
-bun run check
+bun install
+bun run src/main.ts -- "What's the weather in Perth, Western Australia?"
+bun run src/main.ts -- "Search the web for the latest Bun release notes and summarize the top results."
+bun run src/main.ts -- "What time is it in Australia/Perth right now?"
 ```
 
-This project was created using `bun init` in bun v1.3.11. [Bun](https://bun.com) is a fast all-in-one JavaScript runtime.
+Progress is logged to `stderr` with an `[agent]` prefix (model turns, validation passes, tool calls); the final answer goes to `stdout`. Use `--quiet` to hide the progress log.
+
+## CLI options
+
+| Flag | Purpose |
+|---|---|
+| `--base-url URL` | Model endpoint (http/https) |
+| `--model NAME` | Explicit model name |
+| `--profile local-14b \| default` | Runtime profile |
+| `--timeout-ms N` | Request timeout |
+| `--max-steps N` | Maximum agent steps |
+| `--context-window N` / `--prompt-budget N` | Context and prompt budgets |
+| `--max-output-tokens N` | Output token limit |
+| `--validation always \| after_tool \| off` | Validation mode |
+| `--quiet` | Suppress progress output |
+| `--help` | Show help |
+
+The default `local-14b` profile uses `maxSteps=4`, one validation cycle after new tool evidence, a 32,768-token context window, an 18,000-token prompt budget and 640 max output tokens. Unknown flags and invalid values are rejected.
+
+## Tools
+
+| Tool | Source | Notes |
+|---|---|---|
+| `get_weather` | Open-Meteo geocoding + forecast | Add `country`/`region` for ambiguous cities; common codes like `AU`, `US`, `UK`, `WA` are normalised |
+| `search_web` | DuckDuckGo HTML search | Returns titles, URLs and snippets |
+| `get_datetime` | System clock | UTC timestamp plus local or requested IANA timezone |
+
+To add a tool, create a folder under [`src/tools/`](./src/tools/) and register it in [`src/tools/index.ts`](./src/tools/index.ts).
+
+## Project structure
+
+```
+src/
+  main.ts       CLI entry point and argument parsing
+  agent.ts      Agent loop, prompt compaction, validation
+  llm.ts        OpenAI-compatible model client
+  tools/        One folder per tool + registry
+docs/           First-principles design write-up
+```
+
+## Development
+
+```bash
+bun test        # run tests
+bun run check   # type check
+```
+
+The repo's working standards (first-principles reasoning and a 5-step improvement loop) are in [AGENTS.md](./AGENTS.md).
+
+## License
+
+Apache 2.0
