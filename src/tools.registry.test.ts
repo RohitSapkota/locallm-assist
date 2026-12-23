@@ -57,7 +57,7 @@ test("registry returns structured failures for unknown tools", async () => {
     ok: false,
     tool: "missing",
     code: "tool_not_found",
-    error: "Unknown tool: missing",
+    error: "Unknown tool: missing. Available tools: echo",
   });
 });
 
@@ -76,7 +76,7 @@ test("registry returns validation errors for invalid arguments", async () => {
     ok: false,
     tool: "echo",
     code: "validation_error",
-    error: "Invalid input: expected string, received undefined",
+    error: "text: Invalid input: expected string, received undefined",
   });
 });
 

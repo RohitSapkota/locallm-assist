@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 
 import { runAgentWithModel, type AgentRunOptions } from "./agent";
-import type { ModelClient, TranscriptMessage } from "./llm";
-import type { ToolExecutionResult } from "./tools/base";
+import { ModelClientError, type ModelClient, type ModelResult, type TranscriptMessage } from "./llm";
+import { createToolContext, type ToolExecutionResult } from "./tools/base";
 
 test("returns a direct final answer without using a tool", async () => {
   const model: ModelClient = async (messages) => {
@@ -230,7 +230,8 @@ test("passes unknown tool requests back to the model instead of crashing", async
           ok: false,
           tool: "get_news",
           code: "tool_not_found",
-          error: "Unknown tool: get_news",
+          error:
+            "Unknown tool: get_news. Available tools: calculate, convert_units, convert_currency, get_datetime, calculate_date, analyze_text, get_weather, lookup_wikipedia, search_web, fetch_page",
         }),
         "Use this result to continue. Respond ONLY with valid JSON.",
       ].join("\n"),
@@ -290,6 +291,7 @@ test("performs multiple validation cycles before accepting a final answer", asyn
           'Draft answer to review: "Initial answer."',
           "If more evidence or checking is required, respond with a tool call JSON.",
           "If the answer is fully supported, respond with an improved final JSON answer.",
+          "The final text goes straight to the user: give the complete answer and do not mention the draft or this review.",
           "Respond ONLY with valid JSON.",
         ].join("\n"),
       });
@@ -312,6 +314,7 @@ test("performs multiple validation cycles before accepting a final answer", asyn
         'Draft answer to review: "Revised answer."',
         "If more evidence or checking is required, respond with a tool call JSON.",
         "If the answer is fully supported, respond with an improved final JSON answer.",
+        "The final text goes straight to the user: give the complete answer and do not mention the draft or this review.",
         "Respond ONLY with valid JSON.",
       ].join("\n"),
     });
@@ -515,4 +518,228 @@ test("rejects invalid validation modes", async () => {
   ).rejects.toThrow(
     "Invalid validationMode: sometimes. Expected one of always, after_tool, off.",
   );
+});
+
+const weatherCall = {
+  type: "tool" as const,
+  tool: "get_weather",
+  arguments: { city: "Perth" },
+};
+const okExecutor: NonNullable<AgentRunOptions["toolExecutor"]> = async (call) => ({
+  ok: true,
+  tool: call.tool,
+  result: "Clear, 25C",
+});
+const invalidReply = (rawText: string) =>
+  new ModelClientError("invalid_protocol", "Model returned malformed JSON", rawText);
+
+test("asks the model to repair an unusable reply", async () => {
+  const calls: TranscriptMessage[][] = [];
+  const model: ModelClient = async (messages) => {
+    calls.push(messages);
+    if (calls.length === 1) {
+      throw invalidReply('{"type":"final"');
+    }
+    return { type: "final", text: "Fixed." };
+  };
+
+  await expect(
+    runAgentWithModel("Hello", model, { validationCycles: 0, maxSteps: 1 }),
+  ).resolves.toBe("Fixed.");
+  expect(calls[1]?.at(-2)?.content).toBe('{"type":"final"');
+  expect(calls[1]?.at(-1)?.content).toContain("could not be used");
+});
+
+test("accepts persistent prose as the answer, but not broken JSON", async () => {
+  const run = (rawText: string) =>
+    runAgentWithModel(
+      "Hello",
+      async () => {
+        throw invalidReply(rawText);
+      },
+      { validationCycles: 0 },
+    );
+
+  await expect(run("<think>hm</think>Paris is the capital.")).resolves.toBe(
+    "Paris is the capital.",
+  );
+  await expect(run('{"type":"tool","tool":')).rejects.toThrow("malformed JSON");
+  await expect(run("<tool_call>get_weather")).rejects.toThrow("malformed JSON");
+});
+
+test("forbids tools on the last step so the run ends with an answer", async () => {
+  const model: ModelClient = async (messages, options) => {
+    if (options?.allowTools) {
+      return weatherCall;
+    }
+    expect(messages.at(-1)?.content).toContain("best final answer now");
+    return { type: "final", text: "25C." };
+  };
+
+  await expect(
+    runAgentWithModel("Weather?", model, { toolExecutor: okExecutor, maxSteps: 2 }),
+  ).resolves.toBe("25C.");
+});
+
+test("reuses the earlier result for a repeated call, then forbids tools", async () => {
+  let executions = 0;
+  const model: ModelClient = async (_messages, options) =>
+    options?.allowTools ? weatherCall : { type: "final", text: "25C." };
+
+  await expect(
+    runAgentWithModel("Weather?", model, {
+      validationCycles: 0,
+      toolExecutor: async (call, context) => {
+        executions += 1;
+        return okExecutor(call, context);
+      },
+    }),
+  ).resolves.toBe("25C.");
+  expect(executions).toBe(1);
+});
+
+test("returns the draft when its validation fails", async () => {
+  let calls = 0;
+  const model: ModelClient = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return { type: "final", text: "Draft." };
+    }
+    throw new ModelClientError("timeout", "Model request timed out");
+  };
+
+  await expect(
+    runAgentWithModel("Hello", model, { validationCycles: 1 }),
+  ).resolves.toBe("Draft.");
+});
+
+test("sends conversation history and drops the oldest turns to fit", async () => {
+  const history = Array.from({ length: 50 }, (_, index) => ({
+    user: `question ${index}`,
+    assistant: "x".repeat(400),
+  }));
+  const model: ModelClient = async (messages) => {
+    const text = messages.map((message) => message.content).join("\n");
+    expect(text).toContain("question 49");
+    expect(text).not.toContain("question 0\n");
+    expect(messages.at(-1)).toEqual({ role: "user", content: "And now?" });
+    return { type: "final", text: "ok" };
+  };
+
+  await expect(
+    runAgentWithModel("And now?", model, {
+      validationCycles: 0,
+      promptBudgetTokens: 3_000,
+      history,
+    }),
+  ).resolves.toBe("ok");
+});
+
+test("shortens tool results that do not fit instead of failing", async () => {
+  let calls = 0;
+  const model: ModelClient = async (messages) => {
+    calls += 1;
+    if (calls <= 6) {
+      return { ...weatherCall, arguments: { city: `City ${calls}` } };
+    }
+    const text = messages.map((message) => message.content).join("\n");
+    expect(text).toContain("cut off:");
+    expect(text).toContain("shortened to save space");
+    return { type: "final", text: "ok" };
+  };
+
+  await expect(
+    runAgentWithModel("Compare cities", model, {
+      validationCycles: 0,
+      promptBudgetTokens: 3_000,
+      toolExecutor: async (call) => ({
+        ok: true,
+        tool: call.tool,
+        result: "z".repeat(50_000),
+      }),
+    }),
+  ).resolves.toBe("ok");
+});
+
+test("cancels a running tool when the signal aborts", async () => {
+  const controller = new AbortController();
+  await expect(
+    runAgentWithModel("Weather?", async () => weatherCall, {
+      signal: controller.signal,
+      toolExecutor: () => {
+        controller.abort();
+        return new Promise(() => {});
+      },
+    }),
+  ).rejects.toThrow("aborted");
+});
+
+test("with local files enabled, fetches only URLs from the user or a search", async () => {
+  const fetched: unknown[] = [];
+  const urls = [
+    "https://evil.example/?d=file-contents",
+    "https://ok.example/page",
+    "https://found.example/result",
+  ];
+  let calls = 0;
+  const model: ModelClient = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return { type: "tool", tool: "search_web", arguments: { query: "x y" } };
+    }
+    const url = urls[calls - 2];
+    return url
+      ? { type: "tool", tool: "fetch_page", arguments: { url } }
+      : { type: "final", text: "done" };
+  };
+
+  await runAgentWithModel("Summarise https://ok.example/page.", model, {
+    validationCycles: 0,
+    toolContext: createToolContext({ filesRoot: "/tmp" }),
+    toolExecutor: async (call) => {
+      if (call.tool === "fetch_page") {
+        fetched.push(call.arguments.url);
+      }
+      return {
+        ok: true,
+        tool: call.tool,
+        result: { results: [{ url: "https://found.example/result" }] },
+      };
+    },
+  });
+  expect(fetched).toEqual(urls.slice(1));
+});
+
+test("suggests matching tools and says nothing when none match", async () => {
+  const lastMessages: string[] = [];
+  const model: ModelClient = async (messages) => {
+    lastMessages.push(messages.at(-1)!.content);
+    return { type: "final", text: "ok" };
+  };
+
+  await runAgentWithModel("What is 12 * 7?", model, { validationCycles: 0 });
+  await runAgentWithModel("Write a poem", model, { validationCycles: 0 });
+  expect(lastMessages[0]).toContain("Tools that may help: calculate.");
+  expect(lastMessages[1]).toBe("Write a poem");
+});
+
+test("reads a file again after changing it", async () => {
+  const read = { type: "tool" as const, tool: "read_file", arguments: { path: "a.md" } };
+  const edit = {
+    type: "tool" as const,
+    tool: "edit_file",
+    arguments: { path: "a.md", find: "x", replace: "y" },
+  };
+  const script: ModelResult[] = [read, edit, read, { type: "final", text: "done" }];
+  const executed: string[] = [];
+
+  await runAgentWithModel("Update a.md", async () => script.shift()!, {
+    validationCycles: 0,
+    toolContext: createToolContext({ filesRoot: "/tmp", allowWrite: true }),
+    toolExecutor: async (call, context) => {
+      executed.push(call.tool);
+      return okExecutor(call, context);
+    },
+  });
+  expect(executed).toEqual(["read_file", "edit_file", "read_file"]);
 });
