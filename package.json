@@ -4,6 +4,7 @@
   "scripts": {
     "start": "bun run src/main.ts",
     "test": "bun test",
+    "eval": "bun run evals/run.ts",
     "check": "bun x tsc --noEmit"
   },
   "devDependencies": {

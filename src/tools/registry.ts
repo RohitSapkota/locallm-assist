@@ -94,6 +94,16 @@ export class ToolRegistry {
     );
   }
 
+  /** JSON Schemas of the tool arguments, used to constrain the model's output. */
+  getToolSchemas() {
+    return this.definitions.map((definition) => ({
+      name: definition.name,
+      parameters: z.toJSONSchema(definition.schema, {
+        io: "input",
+      }) as Record<string, unknown>,
+    }));
+  }
+
   findTool(name: string) {
     return this.definitionMap.get(name);
   }
@@ -108,7 +118,7 @@ export class ToolRegistry {
         ok: false,
         tool: call.tool,
         code: "tool_not_found",
-        error: `Unknown tool: ${call.tool}`,
+        error: `Unknown tool: ${call.tool}. Available tools: ${[...this.definitionMap.keys()].join(", ")}`,
       };
     }
 

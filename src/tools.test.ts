@@ -417,3 +417,121 @@ test("tool schema expects a city argument", async () => {
     country: "AU",
   });
 });
+
+const berlinGeocoding = {
+  results: [
+    {
+      name: "Berlin",
+      country: "Germany",
+      admin1: "Berlin",
+      latitude: 52.52437,
+      longitude: 13.41053,
+      timezone: "Europe/Berlin",
+    },
+  ],
+};
+
+test("adds a daily forecast only when days is given", async () => {
+  const forecastUrls: URL[] = [];
+  const fetchMock = (async (input) => {
+    const url = new URL(String(input));
+    if (url.hostname === "geocoding-api.open-meteo.com") {
+      return Response.json(berlinGeocoding);
+    }
+
+    forecastUrls.push(url);
+    return Response.json({
+      current: {
+        temperature_2m: 13.2,
+        apparent_temperature: 11.8,
+        weather_code: 3,
+        wind_speed_10m: 18.4,
+      },
+      daily: {
+        time: ["2026-01-01", "2026-01-02"],
+        weather_code: [61, null],
+        temperature_2m_max: [5.5, 6],
+        temperature_2m_min: [-1, null],
+        precipitation_probability_max: [80, null],
+        precipitation_sum: [4.2, null],
+      },
+    });
+  }) as typeof fetch;
+  const context = createToolContext({ fetch: fetchMock });
+
+  const withDays = await fetchWeatherByCity({ city: "Berlin", days: 2 }, context);
+  expect(withDays.forecast).toBe("Overcast");
+  expect(withDays.daily).toEqual([
+    {
+      date: "2026-01-01",
+      forecast: "Rain",
+      temperatureMinC: -1,
+      temperatureMaxC: 5.5,
+      precipitationProbabilityMaxPercent: 80,
+      precipitationMm: 4.2,
+    },
+    {
+      date: "2026-01-02",
+      forecast: null,
+      temperatureMinC: null,
+      temperatureMaxC: 6,
+      precipitationProbabilityMaxPercent: null,
+      precipitationMm: null,
+    },
+  ]);
+  expect(forecastUrls[0]?.searchParams.get("forecast_days")).toBe("2");
+  expect(forecastUrls[0]?.searchParams.get("daily")).toContain(
+    "precipitation_probability_max",
+  );
+
+  const withoutDays = await fetchWeatherByCity({ city: "Berlin" }, context);
+  expect("daily" in withoutDays).toBe(false);
+  expect([...forecastUrls[1]!.searchParams.keys()]).toEqual([
+    "latitude",
+    "longitude",
+    "current",
+    "timezone",
+  ]);
+});
+
+test("limits days to 1 through 7", () => {
+  for (const days of [0, 8, 1.5]) {
+    expect(getWeatherTool.schema.safeParse({ city: "Berlin", days }).success).toBe(
+      false,
+    );
+  }
+});
+
+test("caps provider error bodies", async () => {
+  const fetchMock = (async () =>
+    new Response("x".repeat(5_000), { status: 502 })) as unknown as typeof fetch;
+
+  const error = await fetchWeatherByCity(
+    { city: "Berlin" },
+    createToolContext({ fetch: fetchMock }),
+  ).catch((caught: Error) => caught);
+  expect((error as Error).message).toBe(
+    `Weather request failed: 502 ${"x".repeat(200)}`,
+  );
+});
+
+test("times out when the response body stalls", async () => {
+  const fetchMock = (async (_, init) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () =>
+            controller.error(new DOMException("Aborted", "AbortError")),
+          );
+        },
+      }),
+    )) as typeof fetch;
+
+  await expect(
+    fetchWeatherByCity(
+      { city: "Berlin" },
+      createToolContext({ fetch: fetchMock }),
+      { timeoutMs: 5 },
+    ),
+  ).rejects.toThrow("Weather request timed out after 5ms");
+});

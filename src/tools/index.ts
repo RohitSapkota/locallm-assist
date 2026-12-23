@@ -1,21 +1,33 @@
-import { createToolRegistry } from "./registry";
+import type { ToolContext } from "./base";
+import { calculateTool } from "./calculator/tool";
 import { getDateTimeTool } from "./datetime/tool";
-import { searchWebTool } from "./web-search/tool";
+import { fetchPageTool } from "./fetch-page/tool";
+import { listFilesTool, readFileTool, searchFilesTool } from "./files/tool";
+import { createToolRegistry, type ToolCall } from "./registry";
 import { getWeatherTool } from "./weather/tool";
+import { searchWebTool } from "./web-search/tool";
 
-export const toolRegistry = createToolRegistry([
+const standardTools = [
   getDateTimeTool,
+  calculateTool,
   getWeatherTool,
   searchWebTool,
+  fetchPageTool,
+];
+
+const standardRegistry = createToolRegistry(standardTools);
+const registryWithFiles = createToolRegistry([
+  ...standardTools,
+  listFilesTool,
+  readFileTool,
+  searchFilesTool,
 ]);
 
-export function getToolPromptLines() {
-  return toolRegistry.getPromptLines();
+/** File tools are offered only when the user has granted a directory. */
+export function getToolRegistry(filesRoot?: string) {
+  return filesRoot ? registryWithFiles : standardRegistry;
 }
 
-export function executeToolCall(
-  call: { tool: string; arguments: Record<string, unknown> },
-  context: Parameters<typeof toolRegistry.execute>[1],
-) {
-  return toolRegistry.execute(call, context);
+export function executeToolCall(call: ToolCall, context: ToolContext) {
+  return getToolRegistry(context.filesRoot).execute(call, context);
 }

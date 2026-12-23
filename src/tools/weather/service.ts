@@ -6,6 +6,16 @@ export type WeatherInput = {
   city: string;
   region?: string;
   country?: string;
+  days?: number;
+};
+
+export type DailyForecast = {
+  date: string;
+  forecast: string | null;
+  temperatureMinC: number | null;
+  temperatureMaxC: number | null;
+  precipitationProbabilityMaxPercent: number | null;
+  precipitationMm: number | null;
 };
 
 export type WeatherResult = {
@@ -17,6 +27,7 @@ export type WeatherResult = {
   temperatureC: number;
   apparentTemperatureC: number;
   windSpeedKmh: number;
+  daily?: DailyForecast[];
 };
 
 type FetchWeatherOptions = {
@@ -45,7 +56,21 @@ const forecastResponseSchema = z.object({
   }),
 });
 
+const dailyValuesSchema = z.array(z.number().nullable());
+
+const dailyForecastResponseSchema = forecastResponseSchema.extend({
+  daily: z.object({
+    time: z.array(z.string()),
+    weather_code: dailyValuesSchema,
+    temperature_2m_max: dailyValuesSchema,
+    temperature_2m_min: dailyValuesSchema,
+    precipitation_probability_max: dailyValuesSchema,
+    precipitation_sum: dailyValuesSchema,
+  }),
+});
+
 const WEATHER_REQUEST_TIMEOUT_MS = 5_000;
+const MAX_ERROR_BODY_CHARS = 200;
 const COUNTRY_ALIASES = new Map([
   ["us", "united states"],
   ["usa", "united states"],
@@ -253,6 +278,7 @@ async function fetchJson<T>(
   const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
 
   let res: Response;
+  let body: string;
   try {
     res = await context.fetch(url, {
       headers: {
@@ -260,8 +286,9 @@ async function fetchJson<T>(
       },
       signal: controller.signal,
     });
+    body = await res.text();
   } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
+    if (controller.signal.aborted) {
       throw new ToolError(
         "external_service_error",
         `Weather request timed out after ${timeoutMs}ms`,
@@ -276,13 +303,13 @@ async function fetchJson<T>(
   if (!res.ok) {
     throw new ToolError(
       "external_service_error",
-      `Weather request failed: ${res.status} ${await res.text()}`,
+      `Weather request failed: ${res.status} ${body.slice(0, MAX_ERROR_BODY_CHARS)}`,
     );
   }
 
   let data: unknown;
   try {
-    data = await res.json();
+    data = JSON.parse(body);
   } catch {
     throw new ToolError(
       "external_service_error",
@@ -299,6 +326,24 @@ async function fetchJson<T>(
   }
 
   return parsed.data;
+}
+
+function toDailyForecasts(
+  daily: z.infer<typeof dailyForecastResponseSchema>["daily"],
+): DailyForecast[] {
+  return daily.time.map((date, index) => {
+    const code = daily.weather_code[index] ?? null;
+
+    return {
+      date,
+      forecast: code === null ? null : describeWeatherCode(code),
+      temperatureMinC: daily.temperature_2m_min[index] ?? null,
+      temperatureMaxC: daily.temperature_2m_max[index] ?? null,
+      precipitationProbabilityMaxPercent:
+        daily.precipitation_probability_max[index] ?? null,
+      precipitationMm: daily.precipitation_sum[index] ?? null,
+    };
+  });
 }
 
 export async function fetchWeatherByCity(
@@ -339,21 +384,40 @@ export async function fetchWeatherByCity(
   );
   forecastUrl.searchParams.set("timezone", "auto");
 
+  const toCurrentWeather = ({
+    current,
+  }: z.infer<typeof forecastResponseSchema>): WeatherResult => ({
+    city: match.name,
+    region: match.admin1 ?? null,
+    country: match.country,
+    timezone: match.timezone,
+    forecast: describeWeatherCode(current.weather_code),
+    temperatureC: current.temperature_2m,
+    apparentTemperatureC: current.apparent_temperature,
+    windSpeedKmh: current.wind_speed_10m,
+  });
+
+  if (query.days === undefined) {
+    return toCurrentWeather(
+      await fetchJson(forecastUrl, forecastResponseSchema, context, timeoutMs),
+    );
+  }
+
+  forecastUrl.searchParams.set(
+    "daily",
+    "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum",
+  );
+  forecastUrl.searchParams.set("forecast_days", String(query.days));
+
   const forecast = await fetchJson(
     forecastUrl,
-    forecastResponseSchema,
+    dailyForecastResponseSchema,
     context,
     timeoutMs,
   );
 
   return {
-    city: match.name,
-    region: match.admin1 ?? null,
-    country: match.country,
-    timezone: match.timezone,
-    forecast: describeWeatherCode(forecast.current.weather_code),
-    temperatureC: forecast.current.temperature_2m,
-    apparentTemperatureC: forecast.current.apparent_temperature,
-    windSpeedKmh: forecast.current.wind_speed_10m,
+    ...toCurrentWeather(forecast),
+    daily: toDailyForecasts(forecast.daily),
   };
 }
