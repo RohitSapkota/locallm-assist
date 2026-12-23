@@ -10,21 +10,25 @@ import {
   resolveCliRuntimeOptions,
   resolveConnection,
 } from "../src/main";
-import { executeToolCall, getToolRegistry } from "../src/tools";
+import { executeToolCall, type FileAccess, getToolRegistry } from "../src/tools";
+import { createToolContext } from "../src/tools/base";
 import { cannedResult, CASES, type EvalCase } from "./cases";
 
 const args = parseCliArgs(process.argv.slice(2));
 const runtimeOptions = resolveCliRuntimeOptions(args);
 const connection = await resolveConnection(args, process.env);
-const client = createModelClient(connection.baseUrl, {
-  model: connection.model,
-  apiKey: connection.apiKey,
-  timeoutMs: args.timeoutMs,
-  maxOutputTokens: runtimeOptions.maxOutputTokens,
-  toolSchemas: getToolRegistry().getToolSchemas(),
-});
+const createClient = (access: FileAccess) =>
+  createModelClient(connection.baseUrl, {
+    model: connection.model,
+    apiKey: connection.apiKey,
+    timeoutMs: args.timeoutMs,
+    maxOutputTokens: runtimeOptions.maxOutputTokens,
+    toolSchemas: getToolRegistry(access).getToolSchemas(),
+  });
 
 async function runCase(evalCase: EvalCase) {
+  const access = evalCase.files ? { filesRoot: "/", allowWrite: true } : {};
+  const client = createClient(access);
   const calls: { tool: string; arguments: Record<string, unknown> }[] = [];
   let requests = 0;
   let badReplies = 0;
@@ -46,6 +50,7 @@ async function runCase(evalCase: EvalCase) {
       {
         ...runtimeOptions,
         history: evalCase.history,
+        toolContext: createToolContext(access),
         toolExecutor: async (call, context) => {
           calls.push(call);
           return (

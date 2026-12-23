@@ -1,11 +1,29 @@
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  appendFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { ToolError, type ToolContext } from "../base";
 
 export type ListFilesInput = { path?: string };
 export type ReadFileInput = { path: string; startLine?: number };
 export type SearchFilesInput = { query: string; path?: string };
+
+export type WriteFileInput = { path: string; content: string; append?: boolean };
+export type WriteFileResult = {
+  path: string;
+  action: "created" | "appended";
+  characters: number;
+};
+export type EditFileInput = { path: string; find: string; replace: string };
+export type EditFileResult = { path: string; action: "edited" };
 
 export type ListFilesResult = {
   path: string;
@@ -351,4 +369,122 @@ export async function searchFiles(
   }
 
   return finish(false);
+}
+
+/**
+ * Hidden files are off limits for writing: shells, git and editors run or obey
+ * them, so a misled model could change what the user's machine does.
+ */
+function assertWritable(path: string, context: ToolContext) {
+  if (!context.allowWrite) {
+    throw new ToolError(
+      "internal_error",
+      "Writing files is not enabled in this session. Give the text in your answer instead.",
+    );
+  }
+
+  const parts = path.split(/[\\/]/).filter((part) => part && part !== ".");
+  if (
+    parts.some(
+      (part) =>
+        part.startsWith(".") || IGNORED_NAMES.has(part.toLowerCase()) || isProtected(part),
+    )
+  ) {
+    throw new ToolError(
+      "validation_error",
+      `"${path}" cannot be written: hidden, protected and parent folders are off limits. Use a path such as notes/list.md.`,
+    );
+  }
+}
+
+async function resolveWritableFile(path: string, context: ToolContext) {
+  const target = await resolvePath(path, context);
+  // Checked again after links are resolved.
+  assertWritable(target.path, context);
+  const info = await stat(target.absolute);
+  if (!info.isFile() || info.size > MAX_FILE_BYTES) {
+    throw new ToolError(
+      "validation_error",
+      `"${target.path}" is not a text file that can be changed.`,
+    );
+  }
+  return target;
+}
+
+/** Creates missing folders one by one, so none is made through a link that leaves the root. */
+async function createParentFolder(path: string, context: ToolContext) {
+  const parent = dirname(path);
+  if (parent === ".") {
+    return (await resolvePath(".", context)).absolute;
+  }
+
+  const container = await createParentFolder(parent, context);
+  const absolute = join(container, parent.split("/").at(-1)!);
+  await mkdir(absolute, { recursive: true });
+  const resolved = await resolvePath(absolute, context);
+  assertWritable(resolved.path, context);
+  return resolved.absolute;
+}
+
+export async function writeTextFile(
+  input: WriteFileInput,
+  context: ToolContext,
+): Promise<WriteFileResult> {
+  assertWritable(input.path, context);
+  const characters = input.content.length;
+  if (input.append) {
+    const existing = await resolveWritableFile(input.path, context).catch((error) => {
+      throw error instanceof ToolError && error.message.includes("was not found")
+        ? new ToolError(
+            "validation_error",
+            `"${input.path}" does not exist. Leave out append to create it.`,
+          )
+        : error;
+    });
+    await appendFile(existing.absolute, input.content);
+    return { path: existing.path, action: "appended", characters };
+  }
+
+  const root = (await resolvePath(".", context)).absolute;
+  const path = relative(root, resolve(root, input.path)).split(sep).join("/");
+  if (!path || path.startsWith("../")) {
+    throw new ToolError("validation_error", `"${input.path}" is not inside the files folder.`);
+  }
+
+  const absolute = join(await createParentFolder(path, context), path.split("/").at(-1)!);
+  if (await lstat(absolute).catch(() => null)) {
+    throw new ToolError(
+      "validation_error",
+      `"${path}" already exists. Use edit_file to change it, append true to add to it, or another name.`,
+    );
+  }
+  await writeFile(absolute, input.content, { flag: "wx" });
+  return { path, action: "created", characters };
+}
+
+export async function editFile(
+  input: EditFileInput,
+  context: ToolContext,
+): Promise<EditFileResult> {
+  assertWritable(input.path, context);
+  const target = await resolveWritableFile(input.path, context);
+  const text = await readText(target.absolute);
+  // read_file shows every line break as \n, so match the file's own style.
+  const crlf = Boolean(text?.includes("\r\n"));
+  const toFileStyle = (value: string) =>
+    crlf ? value.replace(/\r?\n/g, "\r\n") : value;
+  const parts = text?.split(toFileStyle(input.find));
+  if (!parts || parts.length !== 2) {
+    throw new ToolError(
+      "validation_error",
+      !parts
+        ? `"${target.path}" is not a text file.`
+        : parts.length === 1
+          ? `The find text is not in "${target.path}". Read the file and copy the passage exactly.`
+          : `The find text occurs ${parts.length - 1} times in "${target.path}". Include more of the surrounding text.`,
+    );
+  }
+
+  await writeFile(target.absolute, parts.join(toFileStyle(input.replace)));
+  return { path: target.path, action: "edited" };
 }

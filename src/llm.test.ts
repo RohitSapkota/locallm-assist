@@ -365,10 +365,11 @@ test("structured output constrains replies to final or a known tool", async () =
   const finalSchema = {
     type: "object",
     properties: {
+      thought: { type: "string" },
       type: { type: "string", const: "final" },
       text: { type: "string" },
     },
-    required: ["type", "text"],
+    required: ["thought", "type", "text"],
     additionalProperties: false,
   };
   expect(requests[0]?.body.response_format).toEqual({
@@ -382,6 +383,7 @@ test("structured output constrains replies to final or a known tool", async () =
           {
             type: "object",
             properties: {
+              thought: { type: "string" },
               type: { type: "string", const: "tool" },
               tool: { type: "string", const: "get_weather" },
               arguments: {
@@ -397,7 +399,7 @@ test("structured output constrains replies to final or a known tool", async () =
                 additionalProperties: false,
               },
             },
-            required: ["type", "tool", "arguments"],
+            required: ["thought", "type", "tool", "arguments"],
             additionalProperties: false,
           },
         ],
@@ -672,4 +674,16 @@ test("discoverModelServer returns null when every probe stalls", async () => {
       fetchImpl,
     }),
   ).toBeNull();
+});
+
+test("keeps a thought and ignores an unusable one", () => {
+  expect(parseModelText('{"thought":"Easy.","type":"final","text":"Hi"}')).toEqual({
+    thought: "Easy.",
+    type: "final",
+    text: "Hi",
+  });
+  expect(parseModelText('{"thought":7,"type":"final","text":"Hi"}')).toEqual({
+    type: "final",
+    text: "Hi",
+  });
 });

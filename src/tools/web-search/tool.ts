@@ -22,6 +22,7 @@ export const searchWebTool = {
     query: "latest Bun 1.3 release notes",
     limit: 5,
   },
+  hint: /\b(search|latest|news|recent|current(ly)?|today|price|release|who won|look up|online)\b/i,
   schema: webSearchSchema,
   run: async (input, context) => fetchWebSearchResults(input, context),
 } satisfies ToolDefinition<WebSearchInput, WebSearchResult>;

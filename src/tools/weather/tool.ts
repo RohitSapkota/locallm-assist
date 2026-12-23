@@ -25,6 +25,7 @@ export const getWeatherTool = {
     region: "state or region if needed, for example WA",
     country: "country if needed, for example AU",
   },
+  hint: /\b(weather|forecast|temperature|rain|snow|umbrella|windy?|humid|hot|cold|jacket)\b/i,
   schema: weatherSchema,
   run: async (input, context) => fetchWeatherByCity(input, context),
 } satisfies ToolDefinition<WeatherInput, WeatherResult>;

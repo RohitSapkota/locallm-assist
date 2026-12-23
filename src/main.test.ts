@@ -13,6 +13,7 @@ import {
 const DEFAULT_ARGS = {
   input: null,
   quiet: false,
+  allowWrite: false,
   chat: false,
   check: false,
   showHelp: false,
@@ -248,12 +249,12 @@ test("main forwards parsed options to runAgent", async () => {
       model: "test-model",
       timeoutMs: 5000,
       filesRoot: import.meta.dir,
-      maxSteps: 8,
+      maxSteps: 12,
       validationCycles: 1,
       validationMode: "after_tool",
       contextWindowTokens: 32768,
       promptBudgetTokens: 18000,
-      maxOutputTokens: 640,
+      maxOutputTokens: 1_500,
     },
   });
   expect(calls[0]?.options.trace).toBeTypeOf("function");
@@ -455,4 +456,12 @@ test("auto-detection never sends the API key to a local port", async () => {
 
   expect(probes).toEqual([undefined]);
   expect(calls[0]?.options.apiKey).toBeUndefined();
+});
+
+test("--allow-write needs --files and is forwarded with it", async () => {
+  expect(() => parseCliArgs(["--allow-write", "Hello"])).toThrow("needs --files");
+
+  const { dependencies, calls } = createDependencies();
+  await main(["--files", ".", "--allow-write", "Hello"], dependencies);
+  expect(calls[0]?.options.allowWrite).toBe(true);
 });

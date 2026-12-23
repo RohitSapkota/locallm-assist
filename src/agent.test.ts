@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { runAgentWithModel, type AgentRunOptions } from "./agent";
-import { ModelClientError, type ModelClient, type TranscriptMessage } from "./llm";
+import { ModelClientError, type ModelClient, type ModelResult, type TranscriptMessage } from "./llm";
 import { createToolContext, type ToolExecutionResult } from "./tools/base";
 
 test("returns a direct final answer without using a tool", async () => {
@@ -231,7 +231,7 @@ test("passes unknown tool requests back to the model instead of crashing", async
           tool: "get_news",
           code: "tool_not_found",
           error:
-            "Unknown tool: get_news. Available tools: get_datetime, calculate, get_weather, search_web, fetch_page",
+            "Unknown tool: get_news. Available tools: calculate, convert_units, convert_currency, get_datetime, calculate_date, analyze_text, get_weather, lookup_wikipedia, search_web, fetch_page",
         }),
         "Use this result to continue. Respond ONLY with valid JSON.",
       ].join("\n"),
@@ -708,4 +708,38 @@ test("with local files enabled, fetches only URLs from the user or a search", as
     },
   });
   expect(fetched).toEqual(urls.slice(1));
+});
+
+test("suggests matching tools and says nothing when none match", async () => {
+  const lastMessages: string[] = [];
+  const model: ModelClient = async (messages) => {
+    lastMessages.push(messages.at(-1)!.content);
+    return { type: "final", text: "ok" };
+  };
+
+  await runAgentWithModel("What is 12 * 7?", model, { validationCycles: 0 });
+  await runAgentWithModel("Write a poem", model, { validationCycles: 0 });
+  expect(lastMessages[0]).toContain("Tools that may help: calculate.");
+  expect(lastMessages[1]).toBe("Write a poem");
+});
+
+test("reads a file again after changing it", async () => {
+  const read = { type: "tool" as const, tool: "read_file", arguments: { path: "a.md" } };
+  const edit = {
+    type: "tool" as const,
+    tool: "edit_file",
+    arguments: { path: "a.md", find: "x", replace: "y" },
+  };
+  const script: ModelResult[] = [read, edit, read, { type: "final", text: "done" }];
+  const executed: string[] = [];
+
+  await runAgentWithModel("Update a.md", async () => script.shift()!, {
+    validationCycles: 0,
+    toolContext: createToolContext({ filesRoot: "/tmp", allowWrite: true }),
+    toolExecutor: async (call, context) => {
+      executed.push(call.tool);
+      return okExecutor(call, context);
+    },
+  });
+  expect(executed).toEqual(["read_file", "edit_file", "read_file"]);
 });

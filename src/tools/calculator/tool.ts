@@ -20,6 +20,7 @@ export const calculateTool = {
   exampleArgs: {
     expression: "(1250 + 349.99) * 15%",
   },
+  hint: /\d\s*[-+*\/x×÷^]\s*\(?\d|\d\s*%|\b(percent|average|sum of|total|multipl|divided|square root|tip|discount|interest|calculate)/i,
   schema: calculateSchema,
   run: async (input) => calculate(input),
 } satisfies ToolDefinition<CalculateInput, CalculateResult>;

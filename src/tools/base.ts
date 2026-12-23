@@ -6,6 +6,8 @@ export type ToolContext = {
   fetch: typeof fetch;
   /** Directory the file tools may read. File tools are disabled when unset. */
   filesRoot?: string;
+  /** Also lets the file tools create and edit files in filesRoot. */
+  allowWrite?: boolean;
 };
 
 export type ToolDefinition<
@@ -16,6 +18,8 @@ export type ToolDefinition<
   description: string;
   whenToUse: string;
   exampleArgs: Args;
+  /** Requests that match get this tool suggested to the model. */
+  hint?: RegExp;
   schema: z.ZodType<Args>;
   run: (args: Args, context: ToolContext) => Promise<Result>;
 };

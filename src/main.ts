@@ -49,13 +49,14 @@ const RUNTIME_PROFILES: Record<RuntimeProfileName, RuntimeProfile> = {
     maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
   },
   "local-14b": {
-    // Search, read a page, calculate, answer and validate, with room for a retry.
-    maxSteps: 8,
+    // Requests with several parts need one step per tool call.
+    maxSteps: 12,
     validationCycles: 1,
     validationMode: "after_tool",
     contextWindowTokens: 32_768,
     promptBudgetTokens: 18_000,
-    maxOutputTokens: 640,
+    // Enough to write a short file or a full paragraph of explanation.
+    maxOutputTokens: 1_500,
   },
 };
 
@@ -191,6 +192,10 @@ const VALUE_FLAGS = {
 >;
 
 const SWITCH_FLAGS = {
+  allowWrite: {
+    flag: "--allow-write",
+    help: "With --files, also create and edit files in DIR",
+  },
   chat: { flag: "--chat", help: "Interactive chat (default on a terminal with no request)" },
   check: { flag: "--check", help: "Check the server, its models and one real reply" },
   quiet: { flag: "--quiet", help: "Suppress progress trace output" },
@@ -239,6 +244,7 @@ export function parseCliArgs(argv: string[]) {
   const inputParts: string[] = [];
   const values: Record<string, unknown> = {};
   const switches: SwitchOptions = {
+    allowWrite: false,
     chat: false,
     check: false,
     quiet: false,
@@ -289,6 +295,9 @@ export function parseCliArgs(argv: string[]) {
   }
 
   const parsedValues = values as ValueOptions;
+  if (switches.allowWrite && !parsedValues.filesRoot) {
+    throw new CliUsageError("--allow-write needs --files DIR");
+  }
   return {
     ...parsedValues,
     ...switches,
@@ -573,6 +582,7 @@ export async function main(
     ...modelOptions,
     ...runtimeOptions,
     filesRoot: args.filesRoot,
+    allowWrite: args.allowWrite,
     trace,
   };
 

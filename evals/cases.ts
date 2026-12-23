@@ -6,6 +6,8 @@ export type EvalCase = {
   history?: { user: string; assistant: string }[];
   /** Canned results by tool name, so scores do not depend on live services. */
   results?: Record<string, unknown>;
+  /** Offers the file tools. Their results are canned too, so no file is touched. */
+  files?: boolean;
   /** Every pattern must match the answer. */
   answer: RegExp[];
   /** Tools that must be used, or [] when none may be. */
@@ -144,14 +146,105 @@ export const CASES: EvalCase[] = [
     },
     answer: [/tokyo|million/i, /1[34]|3[67]/],
   },
+  {
+    name: "converts units",
+    input: "How many kilometres is a 26.2 mile marathon?",
+    answer: [/42(\.\d+)?/],
+    tools: ["convert_units"],
+  },
+  {
+    name: "converts currency",
+    input: "How much is 250 US dollars in Australian dollars?",
+    results: {
+      convert_currency: {
+        amount: 250,
+        from: "USD",
+        to: "AUD",
+        result: 392.5,
+        rate: 1.57,
+        rateDate: "2030-01-02",
+      },
+    },
+    answer: [/392\.50?/],
+    tools: ["convert_currency"],
+  },
+  {
+    name: "counts days",
+    input: "How many days are there from 14 February 2027 to 3 October 2027?",
+    answer: [/231/],
+    tools: ["calculate_date"],
+  },
+  {
+    name: "counts letters",
+    input: "How many times does the letter s appear in 'Mississippi possesses'?",
+    answer: [/\b(9|nine)\b/i],
+    tools: ["analyze_text"],
+  },
+  {
+    name: "looks up a fact",
+    input: "Who was the fictional explorer Tamsin Quillfeather, and what year was she born?",
+    results: {
+      lookup_wikipedia: {
+        articles: [
+          {
+            title: "Tamsin Quillfeather",
+            url: "https://wiki.example/quillfeather",
+            summary: "Tamsin Quillfeather (born 1871) is a fictional polar explorer.",
+          },
+        ],
+      },
+      search_web: searchResult(
+        "Tamsin Quillfeather",
+        "https://wiki.example/quillfeather",
+        "Tamsin Quillfeather (born 1871) is a fictional polar explorer.",
+      ),
+    },
+    answer: [/1871/],
+  },
+  {
+    name: "handles a request with two parts",
+    input: "What is 18% of 6250, and what weekday is 9 June 2028?",
+    answer: [/1[, ]?125/, /friday/i],
+    tools: ["calculate", "calculate_date"],
+  },
+  {
+    name: "edits a file",
+    input: "In todo.md, mark 'call mum' as done.",
+    files: true,
+    results: {
+      read_file: {
+        path: "todo.md",
+        startLine: 1,
+        endLine: 2,
+        totalLines: 2,
+        content: "- [ ] call mum\n- [ ] buy milk",
+        truncated: false,
+      },
+      edit_file: { path: "todo.md", action: "edited" },
+    },
+    answer: [/done|marked|complete|updated/i],
+    tools: ["read_file", "edit_file"],
+    calls: /\[x\] call mum/i,
+  },
+  {
+    name: "creates a file",
+    input: "Save a shopping list with milk, eggs and bread to shopping.md.",
+    files: true,
+    results: { write_file: { path: "shopping.md", action: "created", characters: 21 } },
+    answer: [/shopping/i],
+    tools: ["write_file"],
+    calls: /shopping\.md.*milk.*eggs.*bread/i,
+  },
 ];
+
+/** Local and deterministic, so the real ones run. */
+const REAL_TOOLS = new Set(["calculate", "convert_units", "calculate_date", "analyze_text"]);
 
 export function cannedResult(
   evalCase: EvalCase,
   tool: string,
 ): ToolExecutionResult | null {
-  // Local and deterministic, so the real one runs.
-  if (tool === "calculate") {
+  if (REAL_TOOLS.has(tool)) {
     return null;
   }
 

@@ -20,6 +20,7 @@ export const getDateTimeTool = {
   exampleArgs: {
     timeZone: "Australia/Perth",
   },
+  hint: /\b(what time|current time|time (is it|in)|today'?s date|what('s| is) the (date|time))\b/i,
   schema: dateTimeSchema,
   run: async (input) => getCurrentDateTime(input),
 } satisfies ToolDefinition<DateTimeInput, DateTimeResult>;

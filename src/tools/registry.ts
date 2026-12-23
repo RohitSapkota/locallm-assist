@@ -104,6 +104,13 @@ export class ToolRegistry {
     }));
   }
 
+  /** Tools whose hint matches the request, as a nudge for small models. */
+  suggestTools(request: string) {
+    return this.definitions
+      .filter((definition) => definition.hint?.test(request))
+      .map((definition) => definition.name);
+  }
+
   findTool(name: string) {
     return this.definitionMap.get(name);
   }

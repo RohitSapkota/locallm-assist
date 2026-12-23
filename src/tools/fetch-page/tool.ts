@@ -22,6 +22,7 @@ export const fetchPageTool = {
     url: "https://example.com/article",
     find: "release date",
   },
+  hint: /https?:\/\//i,
   schema: fetchPageSchema,
   run: async (input, context) => fetchPage(input, context),
 } satisfies ToolDefinition<FetchPageInput, FetchPageResult>;

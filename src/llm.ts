@@ -5,12 +5,17 @@ export type TranscriptMessage =
   | { role: "user"; content: string }
   | { role: "assistant"; content: string };
 
+/** Written before the decision, which helps small models choose better. */
+const thoughtSchema = z.string().optional().catch(undefined);
+
 const finalResponseSchema = z.object({
+  thought: thoughtSchema,
   type: z.literal("final"),
   text: z.string(),
 });
 
 const toolResponseSchema = z.object({
+  thought: thoughtSchema,
   type: z.literal("tool"),
   tool: z.string().min(1),
   arguments: z.record(z.string(), z.unknown()),
@@ -288,12 +293,16 @@ function buildResponseFormat(toolSchemas: ToolSchema[], allowTools: boolean) {
     required: Object.keys(properties),
     additionalProperties: false,
   });
+  // First, because the model writes the properties in this order.
+  const thought = { type: "string" };
   const finalSchema = objectSchema({
+    thought,
     type: { type: "string", const: "final" },
     text: { type: "string" },
   });
   const toolBranches = (allowTools ? toolSchemas : []).map((tool) =>
     objectSchema({
+      thought,
       type: { type: "string", const: "tool" },
       tool: { type: "string", const: tool.name },
       arguments: { ...toPortableSchema(tool.parameters), type: "object" },
@@ -374,9 +383,17 @@ function escapeRawLineBreaks(json: string) {
 
 function toModelResult(value: Record<string, unknown>): ModelResult | null {
   let candidate = value;
-  const keys = Object.keys(value).sort().join();
+  const keys = Object.keys(value)
+    .filter((key) => key !== "thought")
+    .sort()
+    .join();
   if (keys === "arguments,name") {
-    candidate = { type: "tool", tool: value.name, arguments: value.arguments };
+    candidate = {
+      thought: value.thought,
+      type: "tool",
+      tool: value.name,
+      arguments: value.arguments,
+    };
   } else if (keys === "arguments,tool") {
     candidate = { type: "tool", ...value };
   }
@@ -385,7 +402,11 @@ function toModelResult(value: Record<string, unknown>): ModelResult | null {
     candidate = { ...candidate, arguments: parseJson(candidate.arguments) };
   }
 
-  return modelResponseSchema.safeParse(candidate).data ?? null;
+  const result = modelResponseSchema.safeParse(candidate).data;
+  if (result && !result.thought) {
+    delete result.thought;
+  }
+  return result ?? null;
 }
 
 function findModelResult(text: string) {
